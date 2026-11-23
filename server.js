@@ -418,25 +418,25 @@ const ASN_META = 32934;
 
 const WHITELISTED_BOTS = [
   // Google (https://developers.google.com/crawling/docs/crawlers-fetchers/google-common-crawlers)
-  { pattern: /Googlebot/i, name: 'Googlebot', rdns: RDNS_GOOGLE },
-  { pattern: /Google-InspectionTool/i, name: 'Google Search Console', rdns: RDNS_GOOGLE },
-  { pattern: /Storebot-Google/i, name: 'Google Merchant', rdns: RDNS_GOOGLE },
-  { pattern: /AdsBot-Google/i, name: 'Google Ads', rdns: RDNS_GOOGLE },
-  { pattern: /Mediapartners-Google/i, name: 'Google AdSense', rdns: RDNS_GOOGLE },
-  { pattern: /APIs-Google/i, name: 'Google APIs', rdns: RDNS_GOOGLE },
-  { pattern: /GoogleOther/i, name: 'Google Other', rdns: RDNS_GOOGLE },
+  { pattern: /Googlebot/i, name: 'Googlebot', rdns: RDNS_GOOGLE, ranges: 'google' },
+  { pattern: /Google-InspectionTool/i, name: 'Google Search Console', rdns: RDNS_GOOGLE, ranges: 'google' },
+  { pattern: /Storebot-Google/i, name: 'Google Merchant', rdns: RDNS_GOOGLE, ranges: 'google' },
+  { pattern: /AdsBot-Google/i, name: 'Google Ads', rdns: RDNS_GOOGLE, ranges: 'google' },
+  { pattern: /Mediapartners-Google/i, name: 'Google AdSense', rdns: RDNS_GOOGLE, ranges: 'google' },
+  { pattern: /APIs-Google/i, name: 'Google APIs', rdns: RDNS_GOOGLE, ranges: 'google' },
+  { pattern: /GoogleOther/i, name: 'Google Other', rdns: RDNS_GOOGLE, ranges: 'google' },
 
   // Bing / Microsoft
-  { pattern: /bingbot/i, name: 'Bingbot', rdns: RDNS_BING },
+  { pattern: /bingbot/i, name: 'Bingbot', rdns: RDNS_BING, ranges: 'bing' },
   { pattern: /msnbot/i, name: 'MSN Bot', rdns: RDNS_BING },
   { pattern: /AdIdxBot/i, name: 'Microsoft Advertising', rdns: RDNS_BING },
   { pattern: /BingPreview/i, name: 'Bing Preview', rdns: RDNS_BING },
 
   // Other search engines
   { pattern: /YandexBot/i, name: 'Yandex', rdns: ['.yandex.ru', '.yandex.net', '.yandex.com'] },
-  { pattern: /DuckDuckBot/i, name: 'DuckDuckGo', capped: true },  // publishes IPs, not rDNS
+  { pattern: /DuckDuckBot/i, name: 'DuckDuckGo', capped: true, ranges: 'duckduckgo' },  // publishes IPs, not rDNS
   { pattern: /Slurp/i, name: 'Yahoo', capped: true },
-  { pattern: /Applebot/i, name: 'Apple (Siri/Spotlight)', rdns: ['.applebot.apple.com'] },
+  { pattern: /Applebot/i, name: 'Apple (Siri/Spotlight)', rdns: ['.applebot.apple.com'], ranges: 'apple' },
   { pattern: /Qwant/i, name: 'Qwant', capped: true },
   { pattern: /SeznamBot/i, name: 'Seznam', rdns: ['.seznam.cz'] },
 
@@ -578,12 +578,21 @@ async function checkWhitelistedBot(userAgent, ip, method = 'GET', requestPath = 
     if (!entry.pattern.test(userAgent)) continue;
     if (entry.methods && !entry.methods.includes(method)) continue;
     if (entry.paths && !entry.paths.includes(requestPath.split('?')[0])) continue;
+    // D109: an address in the operator's own published list is verified
+    // without any DNS — a resolver hiccup can never touch a listed crawler.
+    const listed = entry.ranges ? crawlerRangeVerdict(entry.ranges, ip) : null;
+    if (listed === true) return { name: entry.name, allow: true };
     if (entry.rdns) {
       const state = await verifyCrawlerRdns(ip, entry.rdns);
       if (state === 'fake') return { name: entry.name, fake: true };
-      // 'ok' → verified; 'error' → still allowed today (uncached, retried next
-      // request) — logged so the D98 capped-allow can be judged on data.
+      // 'ok' → verified. 'error' (timeout/SERVFAIL) → D109: when the
+      // operator's list is loaded for this address family and the IP is not
+      // in it, nothing verifies the UA — treat it as an impostor. With no
+      // list verdict it stays allowed (uncached, retried next request).
       if (state === 'error') {
+        if (RDNS_ERROR_ENFORCE && listed === false) {
+          return { name: entry.name, fake: true, why: 'rDNS lookup failed and the IP is not in the published list' };
+        }
         logWould('would_cap', 'rdns_error_unverified', ip, userAgent, requestPath, { crawler: entry.name });
       } else if (entry.rdns === RDNS_GOOGLE) {
         // `.google.com` PTRs are Google's user-triggered fetcher mask, not
@@ -763,6 +772,112 @@ function isGooglePublishedIp(ip) {
   const type = net.isIPv4(addr) ? 'ipv4' : (net.isIPv6(addr) ? 'ipv6' : null);
   if (!type) return false;
   return googleRanges.blockList.check(addr, type);
+}
+
+// =============================================================================
+// PUBLISHED CRAWLER IP LISTS (D109) — Apple, Bing, DuckDuckGo, plus Google's
+// Google-owned lists, used to verify a crawler UA by address.
+//
+// Why: an rDNS lookup that fails with a timeout/SERVFAIL used to fail OPEN —
+// the UA was honoured as a verified crawler, uncapped. 2026-11-16..23 that
+// path let 172 "Googlebot" IPs through, every one outside Google's lists:
+// residential/ISP addresses whose reverse zone is broken, 1-3 requests per IP
+// (a rotating fleet, so a per-IP cap would never bind). The same week two real
+// Applebot hits (17.166.x, in applebot.json) landed on that path too.
+//
+// crawlerRangeVerdict(key, ip): true  = in the operator's list (verified);
+//                               false = list loaded, covers this address
+//                                       family, IP not in it;
+//                               null  = no verdict (no list, empty list, or
+//                                       no prefixes for this family — all
+//                                       three lists are IPv4-only today).
+// Only `false` ever tightens anything, and only on an rDNS *error*.
+// Kill switch: RDNS_ERROR_ENFORCE=0 restores the D98 fail-open on DNS errors.
+// =============================================================================
+
+const RDNS_ERROR_ENFORCE = process.env.RDNS_ERROR_ENFORCE !== '0';
+// D109: Google-Apps-Script from the user-controlled list is scored like any
+// other client instead of passing as Google. Kill switch: APPS_SCRIPT_SCORE=0.
+const APPS_SCRIPT_SCORE = process.env.APPS_SCRIPT_SCORE !== '0';
+const CRAWLER_RANGE_LISTS = {
+  apple: 'https://search.developer.apple.com/applebot.json',
+  bing: 'https://www.bing.com/toolbox/bingbot.json',
+  duckduckgo: 'https://duckduckgo.com/duckduckbot.json',
+};
+// key -> { blockList, v4, v6 }
+const crawlerRanges = {};
+
+function setCrawlerRanges(lists, source) {
+  let changed = false;
+  for (const [key, cidrs] of Object.entries(lists || {})) {
+    if (!Array.isArray(cidrs) || cidrs.length === 0) continue;
+    const bl = new net.BlockList();
+    let v4 = 0;
+    let v6 = 0;
+    for (const cidr of cidrs) {
+      if (typeof cidr !== 'string') continue;
+      const [addr, bits] = cidr.split('/');
+      const type = net.isIPv4(addr) ? 'ipv4' : (net.isIPv6(addr) ? 'ipv6' : null);
+      if (!type) continue;
+      try {
+        bl.addSubnet(addr, parseInt(bits, 10), type);
+        if (type === 'ipv4') v4++; else v6++;
+      } catch { /* malformed prefix — skip it, keep the rest */ }
+    }
+    if (v4 + v6 === 0) continue;  // a broken document never replaces a good list
+    crawlerRanges[key] = { blockList: bl, v4, v6, source };
+    changed = true;
+  }
+  return changed;
+}
+
+function loadCrawlerRanges(dir) {
+  for (const key of Object.keys(crawlerRanges)) delete crawlerRanges[key];
+  try {
+    const baked = JSON.parse(fs.readFileSync(path.join(dir, 'crawler-ranges.json'), 'utf8'));
+    setCrawlerRanges(baked.lists, `baked ${baked.built || 'unknown'}`);
+    console.log(`[CRAWLERS] Loaded published lists: ${Object.keys(crawlerRanges).join(', ') || 'none'}`);
+  } catch (err) {
+    console.log(`[CRAWLERS] No baked crawler lists (${err.message}) — waiting for runtime refresh`);
+  }
+}
+
+async function refreshCrawlerRanges(fetchFn = fetch) {
+  const fresh = {};
+  await Promise.all(Object.entries(CRAWLER_RANGE_LISTS).map(async ([key, url]) => {
+    try {
+      const res = await fetchFn(url, { redirect: 'follow', signal: AbortSignal.timeout(10000) });
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      const cidrs = parseGoogleRangeDocument(await res.json());  // same { prefixes: [...] } format
+      if (!cidrs || cidrs.length === 0) throw new Error('no prefixes');
+      fresh[key] = cidrs;
+    } catch (err) {
+      console.log(`[CRAWLERS] refresh of ${key} failed (${err.message}) — keeping previous data`);
+    }
+  }));
+  if (setCrawlerRanges(fresh, `refreshed ${new Date().toISOString()}`)) {
+    console.log(`[CRAWLERS] published lists after refresh: ${Object.keys(crawlerRanges).join(', ')}`);
+  }
+}
+
+function crawlerRangeVerdict(key, ip) {
+  const addr = normalizeClientIp(ip);
+  const type = net.isIPv4(addr) ? 'ipv4' : (net.isIPv6(addr) ? 'ipv6' : null);
+  if (!type) return null;
+  if (key === 'google') {
+    // Google-owned lists only (common/special crawlers, Google's own
+    // user-triggered fetchers) — never the user-controlled Apps Script list.
+    const owned = googleRanges.googleOwned;
+    if (googleRanges.count === 0 || !owned) return null;
+    const hasFamily = Object.entries(googleRanges.lists).some(([name, cidrs]) =>
+      name !== 'user-triggered-fetchers' && cidrs.some(c => (c.includes(':') ? 'ipv6' : 'ipv4') === type));
+    if (!hasFamily) return null;
+    return owned.check(addr, type);
+  }
+  const r = crawlerRanges[key];
+  if (!r) return null;
+  if ((type === 'ipv4' ? r.v4 : r.v6) === 0) return null;
+  return r.blockList.check(addr, type);
 }
 
 // =============================================================================
@@ -2760,11 +2875,19 @@ async function handleRequest(req, res) {
       res.end(renderPage('ratelimit', { locale, ip }));
       return;
     }
-    if (isGoogleUserControlledOnly(ip)) {
-      logWould('would_score', 'google_user_triggered', ip, userAgent, requestPath);
+    const userControlledOnly = isGoogleUserControlledOnly(ip);
+    if (userControlledOnly && APPS_SCRIPT_SCORE && /Google-Apps-Script/i.test(userAgent)) {
+      // D109: Apps Script is someone's script on Google's servers, not Search.
+      // It gets no Google privileges — the normal pipeline scores it below.
+      logBlocked('apps_script_scored', ip, userAgent,
+        'Google-Apps-Script from the user-controlled fetcher list: no Google privileges', requestPath);
+    } else {
+      if (userControlledOnly) {
+        logWould('would_score', 'google_user_triggered', ip, userAgent, requestPath);
+      }
+      allowRequest(res, 'google', ip, userAgent, requestPath, req.headers);
+      return;
     }
-    allowRequest(res, 'google', ip, userAgent, requestPath, req.headers);
-    return;
   }
 
   if (whitelisted) {
@@ -2781,7 +2904,7 @@ async function handleRequest(req, res) {
     }
     // whitelisted.fake — log once per request and continue the pipeline
     logBlocked('fake_crawler', ip, userAgent,
-      `UA claims ${whitelisted.name} but rDNS does not confirm it`, requestPath);
+      `UA claims ${whitelisted.name} but ${whitelisted.why || 'rDNS does not confirm it'}`, requestPath);
   }
 
   // Challenge solve callback (?__bb_token=...). MUST run before the blocking
@@ -3183,6 +3306,12 @@ if (GOOGLE_RANGES_REFRESH_HOURS > 0) {
   setInterval(() => { refreshGoogleRanges().catch(() => {}); },
     GOOGLE_RANGES_REFRESH_HOURS * 3600 * 1000).unref();
 }
+loadCrawlerRanges(GEODB_DIR);
+if (GOOGLE_RANGES_REFRESH_HOURS > 0) {
+  refreshCrawlerRanges().catch(() => {});
+  setInterval(() => { refreshCrawlerRanges().catch(() => {}); },
+    GOOGLE_RANGES_REFRESH_HOURS * 3600 * 1000).unref();
+}
 
 server.listen(PORT, () => {
   console.log(`Bot blocker middleware running on port ${PORT}`);
@@ -3286,5 +3415,9 @@ module.exports = {
   loadGoogleRanges,
   refreshGoogleRanges,
   isGooglePublishedIp,
+  setCrawlerRanges,
+  loadCrawlerRanges,
+  refreshCrawlerRanges,
+  crawlerRangeVerdict,
   isScoringExemptPath,
 };

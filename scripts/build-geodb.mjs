@@ -68,6 +68,39 @@ if (process.env.SKIP_GOOGLE_RANGES) {
   }
 }
 
+// -----------------------------------------------------------------------------
+// Apple / Bing / DuckDuckGo published crawler IP lists → crawler-ranges.json (D109)
+// -----------------------------------------------------------------------------
+// Same contract as google-ranges.json: a list that fails is absent (runtime
+// refresh supplies it); no list at all = no file = no verdicts = no tightening.
+const CRAWLER_RANGE_LISTS = {
+  apple: 'https://search.developer.apple.com/applebot.json',
+  bing: 'https://www.bing.com/toolbox/bingbot.json',
+  duckduckgo: 'https://duckduckgo.com/duckduckbot.json',
+};
+if (process.env.SKIP_GOOGLE_RANGES) {
+  console.log('[geodb] SKIP_GOOGLE_RANGES set — no crawler-ranges.json');
+} else {
+  const lists = {};
+  for (const [name, url] of Object.entries(CRAWLER_RANGE_LISTS)) {
+    try {
+      const res = await fetch(url, { redirect: 'follow', signal: AbortSignal.timeout(20000) });
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      const body = await res.json();
+      const cidrs = (body.prefixes || []).map(p => p.ipv4Prefix || p.ipv6Prefix).filter(Boolean);
+      if (cidrs.length === 0) throw new Error('no prefixes');
+      lists[name] = cidrs;
+      console.log(`[geodb] ${name} crawler list: ${cidrs.length} prefixes`);
+    } catch (err) {
+      console.error(`[geodb] WARNING: ${name} crawler list failed (${err.message}) — runtime refresh must supply it`);
+    }
+  }
+  if (Object.keys(lists).length > 0) {
+    writeFileSync(join(OUT_DIR, 'crawler-ranges.json'),
+      JSON.stringify({ built: new Date().toISOString(), lists }));
+  }
+}
+
 // Org-name keywords that classify an ASN as hosting/datacenter. Substring
 // match on the lowercased org. Deliberately broad — the signal only ADDS
 // risk score toward a solvable challenge, never a hard block, so a stray
