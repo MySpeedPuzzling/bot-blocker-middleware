@@ -918,11 +918,41 @@ const SCORING_EXEMPT_PATHS = new Set([
 // behind it.
 const AUTH_PAGE_PATTERN = /^(?:\/(?:en|es|ja|fr|de|cs))?\/(?:login|register|login-link|logout|password-reset|verify-email|verify-code|resend-email-verification|set-password|connect\/social|oauth2\/authorize|account\/set-password|account\/social)(?:\/|$)/;
 
+// D113 (2026-12-02): the MySpeedPuzzling apps (Hotwire Native WebViews). Every
+// first load of a tab is a WKWebView / Android WebView load: no cookie (anonymous
+// pages set none), no referer, Sec-Fetch-Site: none, a 2+ segment path - the
+// exact D105 shape, so every guest got the challenge, which the app can only
+// show as a native "Forbidden" screen (Turnstile cannot be solved there).
+//  - An app UA (the shells' applicationUserAgentPrefix: "MySpeedPuzzling
+//    iOS/<ver>; Hotwire Native iOS", likewise Android) counts as cookie-holding
+//    in the ladder. dc_asn, high_risk_country, header coherence, locale mismatch,
+//    pressure and every deterministic rule (bans, bad UAs/paths, scrape
+//    detection, IP+UA rate limit, login wall) still apply.
+//  - /native/* is the apps' plumbing (tab redirects, welcome, sign-in gate,
+//    auth start/complete, path configuration): ladder-exempt like the sign-in
+//    pages, which also covers the system-browser sign-in leg (Safari /
+//    Chrome UA, no marker). KEEP /native/ PLUMBING-ONLY: a content route there
+//    would inherit the exemption.
+// Kill switch: NATIVE_APP_RELIEF=0 restores the D105 behaviour for both.
+const NATIVE_APP_RELIEF = process.env.NATIVE_APP_RELIEF !== '0';
+const NATIVE_APP_UA = /\bMySpeedPuzzling (?:iOS|Android)\/[\w.]+;.*\bHotwire Native (?:iOS|Android)\b/;
+const NATIVE_PLUMBING_PATH = /^\/native\//;
+// No dot-segments (also once decoded, also with backslashes): /native/../en/puzzle
+// must not borrow the exemption for a content page.
+const DOT_SEGMENT = /(?:^|[/\\])\.{1,2}(?:[/\\]|$)/;
+function isNativePlumbingPath(p) {
+  return NATIVE_APP_RELIEF && NATIVE_PLUMBING_PATH.test(p) && !DOT_SEGMENT.test(p);
+}
+function isNativeAppUa(ua) {
+  return NATIVE_APP_RELIEF && NATIVE_APP_UA.test(ua || '');
+}
+
 function isScoringExemptPath(requestPath) {
   let p = String(requestPath || '/').split('?')[0].split('#')[0];
   try { p = decodeURIComponent(p); } catch { /* keep raw */ }
   if (p.length > 1 && p.endsWith('/')) p = p.slice(0, -1);
-  return SCORING_EXEMPT_PATHS.has(p) || AUTH_PAGE_PATTERN.test(p);
+  return SCORING_EXEMPT_PATHS.has(p) || AUTH_PAGE_PATTERN.test(p)
+    || isNativePlumbingPath(p);
 }
 
 // =============================================================================
@@ -1607,7 +1637,8 @@ function computeRiskScore(ip, userAgent, requestPath, headers, rate5m, opts = {}
   }
 
   // --- Cookie persistence (the "new GA user per hit" signature) -------------
-  const hasCookies = Boolean(headers['cookie']);
+  // D113: an app WebView counts as cookie-holding (see isNativeAppUa).
+  const hasCookies = Boolean(headers['cookie']) || isNativeAppUa(ua);
   if (!hasCookies && !headers['referer']
     && requestPath.split('?')[0].split('/').filter(Boolean).length >= 2) {
     components.cookieless_deep_direct = SCORE_WEIGHTS.cookieless_deep_direct;
@@ -3420,4 +3451,7 @@ module.exports = {
   refreshCrawlerRanges,
   crawlerRangeVerdict,
   isScoringExemptPath,
+  // D113 native apps
+  isNativeAppUa,
+  NATIVE_APP_RELIEF,
 };
