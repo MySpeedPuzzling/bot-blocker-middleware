@@ -63,7 +63,7 @@ labels:
 | `LOCALE_MIN_HITS` | `3`                    | Min requests per locale |
 | `LOCALE_WINDOW` | `60000`                | Detection window in ms |
 | `BAN_DURATION` | `2592000000`           | Ban duration in ms (30 days) |
-| `CONTACT_EMAIL` | `j.mikes@me.com`       | Contact email on block pages |
+| `CONTACT_EMAIL` | `support@myspeedpuzzling.com` | Contact email on block pages |
 | `LOG_DIR` | `/var/log/bot-blocker` | Log directory |
 | `LOG_RETENTION_DAYS` | `14` | Days of `blocked-*.log` to keep (pruned after the daily summary and at start). Summaries are never removed. `0` = keep everything |
 | `TURNSTILE_SITE_KEY` | *(empty)* | Cloudflare Turnstile site key — challenge disabled while empty |

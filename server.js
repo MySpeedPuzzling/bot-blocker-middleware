@@ -10,7 +10,7 @@ const readline = require('readline');
 // CONFIGURATION
 // =============================================================================
 
-const CONTACT_EMAIL = process.env.CONTACT_EMAIL || 'j.mikes@me.com';
+const CONTACT_EMAIL = process.env.CONTACT_EMAIL || 'support@myspeedpuzzling.com';
 const LOG_DIR = process.env.LOG_DIR || '/var/log/bot-blocker';
 // Days of `blocked-*.log` to keep. The sidecar writes one JSON line per decision
 // (50-170 MB a day under a swarm) and never used to prune: the volume reached

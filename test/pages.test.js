@@ -12,7 +12,7 @@ const assert = require('node:assert');
 process.env.TURNSTILE_SITE_KEY = '1x00000000000000000000AA';
 process.env.TURNSTILE_SECRET_KEY = '1x0000000000000000000000000000000AA';
 process.env.CHALLENGE_COOKIE_SECRET = 'test-secret-for-unit-tests';
-process.env.CONTACT_EMAIL = 'jan@myspeedpuzzling.com';
+process.env.CONTACT_EMAIL = 'support@myspeedpuzzling.com';
 
 const { renderPage, detectPageLocale, PAGE_STRINGS } = require('../server.js');
 
@@ -112,7 +112,7 @@ test('brand assets are same-origin and degrade safely', () => {
 test('pages are noindex and carry the contact address', () => {
   const html = renderPage('blocked', { locale: 'en', ip: '1.2.3.4' });
   assert.match(html, /name="robots" content="noindex, nofollow"/);
-  assert.ok(html.includes('jan@myspeedpuzzling.com'));
+  assert.ok(html.includes('support@myspeedpuzzling.com'));
 });
 
 // -----------------------------------------------------------------------------
