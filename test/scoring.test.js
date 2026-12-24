@@ -15,6 +15,8 @@ process.env.CHALLENGE_COOKIE_SECRET = 'test-secret-for-unit-tests';
 process.env.SURGE_BASELINE_5M = '300';
 process.env.SURGE_EXTRA_SCORE = '20';
 process.env.HIGH_RISK_COUNTRIES = 'CN,HK,SG,VN,ID';
+// The stale-Chrome cutoff moves with the calendar; without a pin the fixed Chrome/150 below turned stale in 2026-12.
+process.env.STALE_CHROME_MIN_MAJOR = '141';
 
 const {
   computeRiskScore, isScorableRequest, uaOsFamily, SCORE_WEIGHTS, SCORE_THRESHOLD,
