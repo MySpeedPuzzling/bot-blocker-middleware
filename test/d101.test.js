@@ -1,9 +1,13 @@
 // lily.srv D101 (2026-11-16): the never-challenged residential swarm — stale
 // desktop Chrome and a non-Czech browser language on unprefixed (Czech) deep
 // URLs, both only for cookieless requests.
-const { test } = require('node:test');
+const { test, mock } = require('node:test');
 const assert = require('node:assert');
 
+// The browser versions below are "current" or "stale" as of this day, and the
+// stale cutoffs are computed from the calendar: without a fixed clock these
+// tests start failing in spring 2027 and block the monthly GeoDB rebuild.
+mock.timers.enable({ apis: ['Date'], now: Date.UTC(2026, 10, 17) });
 delete process.env.STALE_CHROME_MIN_MAJOR;
 const bb = require('../server.js');
 
